@@ -1,3 +1,105 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 6: Lightweight Ticketing Frontend
+
+The frontend lives in `ticketing/web/`, uses native HTML, CSS, and JavaScript, and calls the same-origin FastAPI endpoints directly.
+It has a blue theme and currently no brand name or logo. It requires no Node build, additional frontend container, online fonts, or icon library.
+
+## Opening and deploying
+
+From the repository root after completing stage-five configuration:
+
+```bash
+docker compose up -d --build --wait --wait-timeout 120 api
+```
+
+Open `http://127.0.0.1:8000/`. Existing `/docs` and `/openapi.json` routes remain available.
+The host port follows `API_PORT` in `.env`, defaulting to 8000. PostgreSQL still listens only on the local host.
+For a first deployment, copy the environment example, start PostgreSQL, and run db-admin initialization and demo data first. See README for the complete commands.
+
+## Using the website
+
+1. In Discover Events, search by event or venue name and choose a session.
+2. View actual seats and prices and select available seats. The total updates exactly with your selection. Sold seats or seats held by others cannot be selected.
+3. Log in or register through Login / Register. Registration requires a password of 10–128 characters and automatically logs in after success.
+4. Confirm the reservation, open My Orders, and choose Pay before the countdown ends.
+5. Confirm simulated payment and view electronic tickets. No real charge occurs.
+6. Before the session starts, request a full-order simulated refund, enter a reason, and confirm. Original tickets become invalid and seats are available again.
+7. Pending orders can also be cancelled directly. Filter orders by pending, paid, refunded, or closed status.
+8. Log out to revoke the current login token and clear personal order information from the page.
+
+Order details display actual event names, venues, start times, seat codes, ticket numbers, and status history. Users can still view historical orders after an event is taken off sale.
+The page generates request UUIDs for reservations, payments, and refunds automatically; users do not enter database IDs or tokens.
+Inventory and orders refresh periodically while the page is visible. The countdown is a hint; the database transaction makes the final decision about payment eligibility.
+
+## Simplified Chinese / Traditional Chinese / English
+
+Language selectors are available in the page's upper-right corner and inside dialogs, supporting Simplified Chinese, Traditional Chinese, and English.
+Switching updates navigation, forms, order states, tickets, dates, and frontend messages while preserving selected seats and entered content.
+The browser saves the preference across refreshes. Switching within the current page also works when storage is disabled.
+Event names, venue names, descriptions, usernames, and user-entered content remain unchanged rather than being translated automatically.
+Date formatting follows the language, while the timezone remains Beijing time and the currency remains CNY.
+
+The preference uses the separate localStorage key `ticketing.language`; passwords and login tokens are not stored there.
+All translations are in `ticketing/web/i18n.mjs`, without an online translation or font service.
+See the [three-language verification record](../verification/web-i18n.md).
+
+## Login and error handling
+
+The login token stays in the current page's memory, not localStorage, sessionStorage, or cookies.
+Refreshing or closing the page requires logging in again; existing server sessions still follow their one-hour expiry. Explicit logout revokes the current session immediately.
+Accounts continue using stage-five Argon2id password hashes and revocable tokens.
+Frontend validation does not replace server authorization. Every order endpoint still derives the user from the login token.
+
+While a request's result is unconfirmed, repeating the same action with the same content reuses its UUID within the page, preventing duplicate operations on network retries.
+Refreshing clears request IDs from memory. If a result was uncertain before refreshing, inspect your orders before proceeding.
+The page provides understandable feedback for seat contention, expired login, and database/network failures.
+If registration succeeds but automatic login does not finish, it switches to the login form rather than encouraging another registration attempt against the existing account.
+
+Amounts are summed as integer cents using BigInt to avoid floating-point error. Payment submissions still use the server's saved order-price snapshot.
+API text such as event titles, venues, usernames, and ticket numbers is escaped before insertion into HTML.
+The static page permits only same-origin scripts, styles, and network requests, with CSP and nosniff headers and no online script dependencies.
+
+## Code responsibilities
+
+| File | Contents |
+|---|---|
+| ticketing/web/index.html | Page structure, forms, and dialogs |
+| ticketing/web/styles.css | Blue theme and desktop/mobile layouts |
+| ticketing/web/app.js | API calls, seat selection, login, orders, and interaction feedback |
+| ticketing/web/i18n.mjs | Three-language dictionary, date formatting, and language preference |
+| ticketing/web/lib.mjs | Exact amounts, text escaping, request ID reuse, and countdowns |
+| ticketing/api.py | Root page, static assets, and the existing API |
+| ticketing/booking.py / schemas.py | Order display fields, retaining original price snapshots |
+
+No migration is added or changed. Static files live inside the Python package and are included through the existing Dockerfile COPY.
+The API, frontend, and three-language switching are merged into `main`; first deployments can use README's default clone command.
+
+## Verification
+
+```bash
+docker compose run --rm --build tests
+```
+
+Development machines with Node.js can also run:
+
+```bash
+node --check ticketing/web/app.js
+node --test tests/js/web.test.mjs tests/js/i18n.test.mjs
+```
+
+Node is needed only for frontend development checks, not for running the page or deploying with Docker.
+Actual browser verification covers login, seat selection, reservations, payments, tickets, refunds, repurchase, cancellation, filtering, search, and logout.
+See the [stage 6 verification record](../verification/stage6.md).
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第六阶段：轻量购票前端
 
 前端位于 `ticketing/web/`，采用原生 HTML、CSS、JavaScript，直接调用同源 FastAPI 接口。

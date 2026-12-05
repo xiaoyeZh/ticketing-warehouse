@@ -1,3 +1,64 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 5 Verification Record
+
+Verification date: 2026-11-02. Platform: macOS / Apple Silicon, PostgreSQL 17.11, and Python 3.12.16.
+FastAPI 0.162.0, Uvicorn 0.54.0, Pydantic 2.14.2, and Psycopg 3.2.13; pinned dependencies are in requirements.txt.
+
+## Automated verification
+
+- Docker: all 55 real PostgreSQL integration tests passed in 15.631 seconds.
+- Conda `ticketing-warehouse`: the same 55 tests passed in 17.017 seconds.
+- Coverage comprised the original 40 transaction tests and 15 new HTTP, authentication, authorization, and response-contract tests.
+- Registration rejected injected roles/user IDs and attempts to overwrite existing users; passwords were stored as Argon2id hashes.
+- Login failure counts persisted. Five consecutive failures locked the account for one minute, with login allowed after expiry.
+- Token digest storage, logout revocation, expiry, and inactive-user checks passed.
+- Reading, cancelling, paying, or refunding another user's order returned 404; order lists contained only the current user's records.
+- Validation errors did not echo passwords or request contents. Database errors returned generic 503 responses, and OpenAPI error models matched actual responses.
+- Concurrent TestClient requests for one seat produced only one successful order. Existing two-connection row-lock tests continued to pass.
+- A credential-write failure rolled back user-profile insertion. Migrations were repeatable and older migration files were preserved.
+- Conda pip check passed without dependency conflicts.
+
+Logs: [Docker tests](stage5-tests.txt) and [Conda tests](stage5-conda-tests.txt).
+
+## Actual deployment and HTTP verification
+
+Authentication migration 005 was applied. The local database contained fourteen business/authentication tables plus schema_migration, for fifteen tables in total.
+The API passed its health check and listened on `127.0.0.1:8000`; PostgreSQL remained on `127.0.0.1:15432`.
+The expiration worker ran, and the states of original orders 1–4 were preserved.
+
+Two HTTP demo runs used actual network ports:
+
+| Execution path | New orders | Checks | Final state |
+|---|---|---|---|
+| Project Conda Python calling the host API | 5, 6 | Registration/login, reservation, failed payment, ticket issuance, idempotency, refund, resale, old-refund replay, logout | Both REFUNDED; seats AVAILABLE |
+| Docker app container calling api:8000 | 7, 8 | Complete run of the same script, verifying deployment without host Python | Both REFUNDED; seats AVAILABLE |
+
+Sessions for all four demo accounts were revoked, leaving zero valid unrevoked sessions.
+No `ticketing_test_*` database remained.
+The demo retained order and ticket history without recording passwords or login tokens in its output.
+
+Details: [HTTP demo JSON](stage5-demo.json) and [Docker demo output](stage5-docker-demo.txt).
+Swagger UI was opened in an actual browser, showing Authorize, login, event inventory, orders, and simulated payment/refund endpoints.
+
+## Reproduction
+
+```bash
+docker compose run --rm --build tests
+docker compose run --rm --entrypoint python app scripts/api_demo.py --base-url http://api:8000
+```
+
+See the [FastAPI guide](../api/05_fastapi.md) for startup, Swagger steps, and limitations.
+At this stage it is a local teaching API with synchronous simulated payments/refunds, without email verification, password recovery, a frontend, real payments, or ticket scanning.
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第五阶段验证记录
 
 验证日期：2026-11-02。平台：macOS / Apple Silicon，PostgreSQL 17.11，Python 3.12.16。

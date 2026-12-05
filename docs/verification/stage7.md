@@ -1,3 +1,47 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 7: Automated Testing and Deployment Verification
+
+Verification date: 2026-11-04. The API, frontend, and three-language switching had been merged into main through PR #3 (eb907d9).
+
+## Fresh local environment
+
+macOS 15.7.9 / Apple Silicon ARM64, Docker Compose v2.32.4-desktop.1.
+`python3 scripts/verify_deployment.py --report-dir /private/tmp/ticketing-stage7-local` passed in approximately one minute.
+
+- Used random passwords, random local ports, separate image tags, and fresh data volumes without reading the original development .env.
+- Registered five migrations and passed repeated initialization. Repeated demo generation reused the same session IDs.
+- All 57 real PostgreSQL Python integration tests passed, including authentication/authorization, orders, lock contention, payments/refunds, and upgrade compatibility.
+- Both early SQL files passed all 14 constraint checks and rolled back their sample data.
+- Host HTTP checks passed for the home page, language asset, readiness, and OpenAPI. Failed/successful payment, refund, resale, old-refund retry, and final inventory release passed.
+- The actual worker changed a one-second-hold order to EXPIRED and restored inventory to AVAILABLE.
+- Test-database cleanup and restricted-role checks passed. Temporary Compose containers and volumes were removed, along with image tags.
+- The original ticketing-warehouse PostgreSQL, API, and worker kept running without being recreated or cleared.
+- Node.js v22.14.0: syntax checks and all 15 frontend/language tests passed.
+
+Local records: [result summary](stage7-local-summary.json) and [Python tests](stage7-local-tests.txt).
+
+## GitHub Linux environment
+
+Both push and PR checks for commit `e4270dc` passed. PR #4 showed 4 / 4 checks OK.
+The GitHub Ubuntu 24.04 / AMD64 deployment job took 1 minute 38 seconds. Its actual kernel platform was `Linux-7.0.0-1017-azure-x86_64-with-glibc2.39`.
+The result was passed: five migrations, repeatable demo data, HTTP payment/refund/resale, background expiration, and temporary-resource cleanup all succeeded. All 26 report files were uploaded.
+
+- [First complete CI run](https://github.com/xiaoyeZh/ticketing-warehouse/actions/runs/41792520164)
+- [PR checks](https://github.com/xiaoyeZh/ticketing-warehouse/pull/4/checks)
+
+Report artifacts are retained for seven days. Run status and logs remain available in Actions.
+
+This automation did not add browser-interaction tests. Existing stage6 and web-i18n records provide the actual browser evidence.
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第七阶段：自动化测试与部署验收
 
 验证日期：2026-11-04。API、前端与三语切换已通过 PR #3 合入 main（eb907d9）。

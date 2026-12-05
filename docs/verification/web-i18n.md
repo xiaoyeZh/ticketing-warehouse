@@ -1,3 +1,56 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Lightweight Frontend: Three-Language Switching Verification
+
+Verification date: 2026-11-02. Branch: codex/web.
+
+## Features
+
+- The upper-right page selector supports Simplified Chinese, Traditional Chinese, and English. Login, seat selection, order-detail, and confirmation dialogs also provide language switching.
+- Navigation, form labels, placeholders, empty results, order states, tickets, order history, and frontend errors update with the selected language.
+- Dates use Chinese or English formatting while representing the same instant in Asia/Shanghai. Currency remains CNY; there is no exchange-rate conversion.
+- English counts use singular/plural forms, such as 1 event, 2 sessions, and 2 tickets.
+- The browser stores only the ticketing.language preference. Login tokens remain in page memory and are not written to browser storage.
+- Disabled storage or an invalid preference falls back safely to Simplified Chinese; switching still works in the current page.
+- Switching does not submit business actions or clear selected seats, form fields, or refund reasons.
+- Event names, venues, descriptions, usernames, and user input retain their database/user text rather than being translated automatically.
+
+## Automated tests
+
+- All 15 Node frontend tests passed, covering dictionary completeness, registration of interface source text, placeholders, persisted preferences, storage failures, dates, pluralization, and error translation, alongside existing amount/idempotency tests.
+- All 57 Docker/PostgreSQL integration tests passed, including language-asset accessibility and existing transaction, authentication, and authorization regression coverage.
+- JavaScript syntax checks and git diff --check passed.
+
+Logs: [frontend tests](web-i18n-js-tests.txt) and [API regression](web-i18n-api-tests.txt).
+
+## Actual browser checks
+
+1. Switched the Simplified Chinese home page to English; English persisted after refresh.
+2. Switched to Traditional Chinese; navigation, session dates, and seat-selection hints updated together.
+3. Selected A1 in Traditional Chinese, then switched to English within the seat-selection dialog. A1 remained selected and the amount stayed ¥100.00.
+4. Verified the English login error. Switching the login dialog to Traditional Chinese updated the error without clearing form input.
+5. Logged in with an existing local demo account. Cancelled/refunded orders displayed in English or Traditional Chinese; tickets and history states were translated correctly.
+6. Checked English layouts at narrow width 320 and desktop width 1280 without horizontal overflow, then restored the normal window size.
+7. Explicitly logged out the verification account. This round created no new purchase orders and did not change the database schema.
+8. Restored the page to Simplified Chinese. Users can switch languages and retain their own preference.
+
+![English page preview](web-i18n-en.jpg)
+
+Reproduce the checks:
+
+```bash
+node --test tests/js/web.test.mjs tests/js/i18n.test.mjs
+docker compose run --rm --build tests
+```
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 轻量前端三语切换验证
 
 验证日期：2026-11-02。分支：codex/web。

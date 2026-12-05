@@ -1,3 +1,58 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 4 Verification Record
+
+Verification date: 2026-11-02. Platform: macOS / Apple Silicon, PostgreSQL 17.11, Python 3.12.16, and Psycopg 3.2.13.
+
+## Automated verification
+
+- Docker Compose: all 40 Python/PostgreSQL integration tests passed in 10.899 seconds.
+- Dedicated Conda environment `ticketing-warehouse`: the same 40 tests passed in 11.200 seconds.
+- Both existing SQL scripts passed all 14 constraint scenarios on the upgraded development database; sample inserts were rolled back.
+- Coverage included a fresh schema through all four migrations, adoption of legacy 001/002 tables, and upgrading to 004 while preserving pending 003 orders.
+- Real database connections tested concurrent identical payment/refund requests, payment versus cancellation, cleanup versus payment, and refund versus repurchase.
+- Logs include database backend IDs, Lock/transactionid waits, and blocker IDs.
+- Faults injected at the end of payment/refund transactions rolled back attempts, orders, tickets, and inventory completely.
+- No `ticketing_test_*` database remained afterward.
+
+Logs: [Docker integration tests](stage4-tests.txt), [Conda integration tests](stage4-conda-tests.txt), and [SQL regression](stage4-sql-tests.txt).
+
+## Actual demo in the local development database
+
+Migration 004 was applied, giving twelve business tables plus the migration registry.
+The CANCELLED state of order 1, EXPIRED state of order 2, and their amounts were preserved.
+
+| Step | Result |
+|---|---|
+| User 11 reserved inventory 19 and 20 in session 13 | Order 3, amount 220.00, inventory LOCKED |
+| First simulated payment failed | Order remained PENDING; no tickets issued; failed attempt retained |
+| New payment succeeded and the same request was retried | Order PAID; two VALID tickets; only one successful payment created |
+| Simulated refund failed | Order remained PAID; both tickets valid; inventory still SOLD |
+| New full-order refund succeeded | Order 3 REFUNDED; old tickets invalid; inventory AVAILABLE |
+| User 12 bought and paid for the same inventory | Order 4; two new tickets issued |
+| Original refund request for order 3 was replayed | Original refund returned; inventory remained SOLD and owned by order 4 |
+| Full refund of order 4 ended the demo | Order 4 REFUNDED; both inventory records finally AVAILABLE |
+
+Actual orders, payments, tickets, refunds, status histories, and final inventory are in the [demo JSON](stage4-demo.json).
+PostgreSQL remained healthy. `reservation-worker` was rebuilt and continued checking expired orders every five seconds with the new code.
+
+## Reproduction
+
+```bash
+docker compose run --rm --build tests
+```
+
+See [simulated payments and refunds](../database/04_payment_refund.md) for the demo workflow. IDs vary by database; run `catalog` first.
+At this stage the interface is the CLI with synchronous local payment simulation, without a payment provider, HTTP API, or ticket scanning/check-in.
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第四阶段验证记录
 
 验证日期：2026-11-02。平台：macOS / Apple Silicon，PostgreSQL 17.11、Python 3.12.16、Psycopg 3.2.13。

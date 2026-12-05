@@ -1,3 +1,176 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 1: Five Core Tables
+
+> This chapter describes the five core tables in migration 001. Stage 3 expands the schema to nine business tables; see [order transactions](03_booking_transactions.md).
+
+Migration: `migrations/001_core_tables.sql`.
+
+## Relationships and responsibilities
+
+```mermaid
+erDiagram
+    APP_USER ||--o{ ACTIVITY : organizes
+    VENUE ||--o{ SEAT : contains
+    ACTIVITY ||--o{ ACTIVITY_SESSION : schedules
+    VENUE ||--o{ ACTIVITY_SESSION : hosts
+```
+
+- `app_user` stores user profiles, not PostgreSQL database login accounts.
+- `seat` represents a physical seat. Pricing, reservation ownership, and sold status belong to the later `session_seat` table.
+- `activity` represents an event. Its scheduled time and venue belong to `activity_session`.
+
+## Shared fields and constraints
+
+Every table uses `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`; inserts do not need to provide a primary key.
+Identity generates IDs, while the primary key enforces uniqueness and non-null values. Gaps in IDs are allowed, so IDs must not be used to calculate business counts.
+
+All tables include:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `created_at` | `TIMESTAMPTZ` | Creation time, defaulting to the current statement time |
+| `updated_at` | `TIMESTAMPTZ` | Modification time, maintained by an update trigger |
+
+`DEFAULT` supplies a value on insertion; it cannot update the modification time by itself.
+Five `BEFORE UPDATE` triggers call the shared `set_updated_at()` function.
+Future incremental warehouse extraction also needs a watermark strategy, overlapping reads, or commit-order handling. A modification timestamp alone does not guarantee that extraction will miss no records.
+
+## Users: app_user
+
+| Field | Type | Constraint or default |
+|---|---|---|
+| `user_id` | `BIGINT` | Automatically generated primary key |
+| `email` | `VARCHAR(254)` | Required and nonblank; unique after trimming surrounding spaces and converting to lowercase |
+| `display_name` | `VARCHAR(100)` | Required and nonblank |
+| `role` | `VARCHAR(20)` | `CUSTOMER` / `ORGANIZER` / `ADMIN`; defaults to `CUSTOMER` |
+| `status` | `VARCHAR(20)` | `ACTIVE` / `INACTIVE`; defaults to `ACTIVE` |
+
+The unique expression index `ux_app_user_email` prevents duplicate registration through changes in letter case or surrounding spaces.
+It does not rewrite the stored email. Normalization, email-format validation, and login authorization are handled by a later application stage.
+This stage has no password field or user authentication.
+
+## Venues: venue
+
+| Field | Type | Constraint or default |
+|---|---|---|
+| `venue_id` | `BIGINT` | Automatically generated primary key |
+| `name` | `VARCHAR(200)` | Required and nonblank |
+| `address` | `TEXT` | Required and nonblank |
+| `status` | `VARCHAR(20)` | `ACTIVE` / `INACTIVE`; defaults to `ACTIVE` |
+
+Different venues may have the same name; names are not primary keys. Physical seat counts can be queried from `seat`, avoiding a separate capacity counter.
+
+## Physical seats: seat
+
+| Field | Type | Constraint or default |
+|---|---|---|
+| `seat_id` | `BIGINT` | Automatically generated primary key |
+| `venue_id` | `BIGINT` | Required foreign key to venue |
+| `seat_code` | `VARCHAR(32)` | For example, A1; uppercase, nonempty, and without surrounding spaces |
+| `row_label` | `VARCHAR(16)` | For example, A; uppercase, nonempty, and without surrounding spaces |
+| `seat_number` | `INTEGER` | Positive integer |
+| `status` | `VARCHAR(20)` | `ACTIVE` / `INACTIVE`; defaults to `ACTIVE` |
+
+- `UNIQUE (venue_id, seat_code)`: seat codes are unique within a venue; different venues may each have an A1.
+- `UNIQUE (venue_id, row_label, seat_number)`: the same physical position cannot be created again under a different code.
+- There is no price or AVAILABLE/LOCKED/SOLD state here. Those belong to inventory for a particular session.
+
+## Events: activity
+
+| Field | Type | Constraint or default |
+|---|---|---|
+| `activity_id` | `BIGINT` | Automatically generated primary key |
+| `title` | `VARCHAR(200)` | Required and nonblank |
+| `description` | `TEXT` | Required; defaults to an empty string |
+| `organizer_id` | `BIGINT` | Required foreign key to app_user |
+| `status` | `VARCHAR(20)` | `DRAFT` / `PUBLISHED` / `ARCHIVED`; defaults to `DRAFT` |
+
+The foreign key ensures that the organizing user exists. Rules such as restricting publication to organizers or administrators are enforced by the later application layer; this database stage does not require `organizer_id` to have a particular role.
+
+## Sessions: activity_session
+
+| Field | Type | Constraint or default |
+|---|---|---|
+| `session_id` | `BIGINT` | Automatically generated primary key |
+| `activity_id` | `BIGINT` | Required foreign key to activity |
+| `venue_id` | `BIGINT` | Required foreign key to venue |
+| `start_time` | `TIMESTAMPTZ` | Required start time |
+| `end_time` | `TIMESTAMPTZ` | Required; must be later than the start time |
+| `status` | `VARCHAR(20)` | `SCHEDULED` / `ON_SALE` / `CLOSED` / `CANCELLED` / `FINISHED`; defaults to `SCHEDULED` |
+
+`UNIQUE (activity_id, venue_id, start_time)` prevents configuring the same event, venue, and start time twice.
+It does not prevent all overlapping venue bookings. Scheduling conflicts, state transitions, and conditions for opening sales belong to later business workflows.
+Session queries by event or venue use indexes combining `activity_id` or `venue_id`, respectively, with `start_time`.
+
+## Deletion policy
+
+Foreign keys consistently use `ON DELETE RESTRICT` to prevent accidental deletion of venues, users, or events that still have related records.
+Prefer status changes for deactivation, avoiding cascading deletions that would remove the source records for transactions or analytics.
+
+## Viewing and running in VS Code
+
+1. Open `migrations/001_core_tables.sql` and start by reading the app_user and venue definitions.
+2. The existing local development database already has this migration. Do not run the table-creation script again there.
+3. For a new clone whose database does not contain these tables, run the following once from the repository root on macOS or Linux:
+
+```bash
+docker compose up -d --wait --wait-timeout 120
+docker compose exec -T postgres psql -X -U ticketing_admin -d ticketing -v ON_ERROR_STOP=1 < migrations/001_core_tables.sql
+```
+
+For terminals such as Windows PowerShell that do not support this input-redirection syntax, copy the file into the container first:
+
+```bash
+docker compose cp migrations/001_core_tables.sql postgres:/tmp/001_core_tables.sql
+docker compose exec -T postgres psql -X -U ticketing_admin -d ticketing -v ON_ERROR_STOP=1 -f /tmp/001_core_tables.sql
+```
+
+Replace the account and database names if you customized them. The script creates the tables in a transaction and rolls back on failure; it does not delete or recreate existing tables.
+Use a new migration for later schema changes rather than editing an already applied 001 script.
+
+### Inspecting the result
+
+```bash
+docker compose exec postgres psql -U ticketing_admin -d ticketing
+```
+
+Inside psql:
+
+```text
+\dt
+\d app_user
+\d seat
+\q
+```
+
+### Running constraint checks
+
+```bash
+docker compose exec -T postgres psql -X -U ticketing_admin -d ticketing -v ON_ERROR_STOP=1 < tests/sql/001_core_tables.sql
+```
+
+Checks cover valid related inserts, identical seat codes across venues, duplicate codes and positions within one venue, normalized email uniqueness, invalid times, foreign keys, deletion protection, and update triggers.
+The script prints eight PASS results and rolls back its sample data at the end. Run it in a development database; the test email `schema-check@example.test` must be unused.
+Identity sequences may advance. Larger IDs after testing are normal and do not indicate lost data.
+
+## Scope of this stage
+
+This stage creates only the five core tables and their constraints, indexes, and modification-time triggers. Reservations, overselling prevention, orders, payments, refunds, and electronic tickets are not implemented yet.
+
+## Technical references
+
+- [PostgreSQL 17 constraints](https://www.postgresql.org/docs/17/ddl-constraints.html)
+- [PostgreSQL 17 identity columns](https://www.postgresql.org/docs/17/ddl-identity-columns.html)
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第一阶段：五张基础表
 
 > 本章记录 001 版本的五张基础表；当前已扩展到九张业务表，订单阶段见 [第三阶段](03_booking_transactions.md)。

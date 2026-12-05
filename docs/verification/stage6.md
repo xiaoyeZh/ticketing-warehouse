@@ -1,3 +1,58 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 6 Verification Record
+
+Verification date: 2026-11-02. Platform: macOS / Apple Silicon, PostgreSQL 17.11, and Python 3.12.16.
+
+## Automated verification
+
+- Docker image: all 57 database, transaction, authentication, API, and page-entry tests passed in 15.187 seconds.
+- Project Conda environment: the same 57 tests passed in 16.566 seconds.
+- Node.js: seven frontend logic tests passed; app.js syntax validation passed.
+- Exact cent-based totals covered decimal and large amounts; invalid amounts were rejected.
+- Unconfirmed retries of the same action reused its UUID; changed content or confirmed operations received new UUIDs.
+- External-text HTML escaping and cross-timezone countdown tests passed.
+- The root page and static resources worked. API, Swagger, and authentication routes remained independent, and out-of-bounds static paths could not expose Python source.
+- Page responses included CSP, nosniff, and a same-origin referrer policy. Old logo assets were removed.
+- Historical orders retained event names, venues, start times, and seat details after an event was taken off sale.
+
+Logs: [Docker](stage6-tests.txt), [Conda](stage6-conda-tests.txt), and [frontend logic](stage6-js-tests.txt).
+
+## Actual browser workflow
+
+A separate local demo account was used to verify:
+
+1. An incorrect password left a visible error, and the correct password logged in successfully.
+2. Selecting A1 and A2 in session 13 produced a total of 220.00.
+3. Order 9 displayed a countdown. After fixing button restoration following reservation, the new-order button became available immediately.
+4. Successful simulated payment showed two valid tickets and order status history.
+5. A full-order refund made order 9 REFUNDED and invalidated both tickets.
+6. The mobile layout was used to select A1 again, create order 10, and cancel it to CANCELLED.
+7. Order-state filtering, empty event-search results, and hiding personal orders after logout worked.
+8. Actual desktop width 1280, mobile width 390, and narrow width 320 checks showed no horizontal overflow.
+9. The final page used the blue theme, with the brand name and logo removed.
+
+Inventory 19 and 20 ended AVAILABLE with hold and sold ownership cleared. All sessions for the verification account were revoked.
+The migration version remained 5; no migration was added or changed, and no temporary test database remained.
+Final snapshot: [browser verification result](stage6-browser.json).
+
+![Blue-theme desktop preview](stage6-desktop.jpg)
+
+## Usage
+
+Open `http://127.0.0.1:8000/`; there is no need to enter user IDs, inventory IDs, or request UUIDs manually.
+The frontend has no build step and deploys with the existing API image. Login is kept only in page memory, so a refresh requires logging in again.
+This is a local demo with no real-money payments/refunds, ticket scanning, or administrator dashboard.
+See the [website guide](../web/06_web.md) for workflow and branch dependencies.
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第六阶段验证记录
 
 验证日期：2026-11-02。平台：macOS / Apple Silicon，PostgreSQL 17.11、Python 3.12.16。

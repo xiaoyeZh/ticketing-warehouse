@@ -1,3 +1,165 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 5: FastAPI, Authentication, and Order Authorization
+
+This stage exposes the existing Python transaction services through HTTP. FastAPI receives and validates requests, then calls the original reservation, simulated payment, and refund transactions.
+PostgreSQL remains the database, and Docker Compose adds an `api` service.
+
+## Start the API and open its documentation
+
+After cloning, run this from the repository root. Keep an existing `.env` instead of overwriting it:
+
+```bash
+cp .env.example .env
+docker compose up -d --wait --wait-timeout 120 postgres
+docker compose run --rm --build db-admin
+docker compose run --rm db-admin demo
+docker compose --profile workers up -d --wait --wait-timeout 120 api reservation-worker
+```
+
+To upgrade an existing stage-four environment:
+
+```bash
+docker compose stop reservation-worker
+docker compose run --rm --build db-admin
+docker compose --profile workers up -d --wait --wait-timeout 120 api reservation-worker
+```
+
+Open `http://127.0.0.1:8000/docs`. The interface definition is at `/openapi.json`, with alternative documentation at `/redoc`.
+By default the API binds only to the local host. If the port is occupied, add `API_PORT=8001` to `.env`, recreate the api service, and use that port in the URL.
+Containers access `http://api:8000`, not the host's mapped port.
+Swagger UI loads its scripts from a CDN by default, so the browser must be able to access that CDN. The HTTP API and OpenAPI JSON themselves do not depend on the browser CDN.
+
+## Complete a purchase in Swagger UI
+
+1. Expand `POST /auth/register`, click **Try it out**, and submit an email, display name, and password of 10–128 characters.
+2. Log in with `POST /auth/login` and copy the returned `access_token`.
+3. Click **Authorize** and paste the token. The HTTPBearer input accepts the token alone, without the `Bearer ` prefix.
+4. Query `GET /sessions` and choose a future session. Query `GET /sessions/{session_id}/seats` and choose AVAILABLE inventory.
+5. Call `POST /orders` with the session, inventory ID list, and a new UUID. Record the returned order ID and total.
+6. Call `POST /orders/{order_id}/payments` with that total as a string and a new UUID. The default simulated result is success.
+7. Query the order to see PAID status and valid electronic tickets for the SOLD inventory.
+8. Call `POST /orders/{order_id}/refunds` with a reason and a new UUID to request a full-order refund before the session starts.
+9. Query the order and inventory to confirm the old tickets are REFUNDED and inventory is AVAILABLE. Finish with `POST /auth/logout`.
+
+Generate a UUID with `python -c 'import uuid; print(uuid.uuid4())'`. Supply a new actual UUID in Swagger's UUID fields.
+Retries of the same operation reuse the original UUID. After simulating a failed payment or refund, use a new UUID for a subsequent successful attempt.
+
+You can also run the repeatable HTTP demo entirely inside Docker, without Python on the host:
+
+```bash
+docker compose run --rm --entrypoint python app scripts/api_demo.py --base-url http://api:8000
+```
+
+The script generates random passwords for two new demo users and verifies failed payment, successful ticket issuance, refund, resale, and replay of an old refund.
+It refunds the final order to release its seats and logs out both sessions. Demo users, orders, tickets, and transaction history remain; passwords and tokens are not printed.
+On exceptions, it also attempts to cancel or refund the orders it created. It exits if two seats are unavailable rather than overwriting existing reservations.
+In Conda, run `python scripts/api_demo.py` directly. Add `--output /path/to/demo.json` to save a verification record without login credentials.
+
+## Endpoint reference
+
+| Method and path | Purpose | Authentication required |
+|---|---|---|
+| GET /health/live | Process liveness | No |
+| GET /health/ready | Database connectivity and migration 005 readiness | No |
+| POST /auth/register | Register a regular user | No |
+| POST /auth/login | Log in and obtain a token | No |
+| GET /auth/me | Read the current user | Yes |
+| POST /auth/logout | Revoke the current token; returns 204 | Yes |
+| GET /activities | Published events with future sessions open for sale | No |
+| GET /sessions | Future sessions for sale, optionally filtered by activity_id | No |
+| GET /sessions/{session_id}/seats | Session inventory, prices, and status | No |
+| POST /orders | Reserve seats; returns 201 for both initial and idempotent requests | Yes |
+| GET /orders | List the current user's orders | Yes |
+| GET /orders/{order_id} | Own order details, tickets, payment/refund attempts, and history | Yes |
+| POST /orders/{order_id}/cancel | Cancel the current user's pending order | Yes |
+| POST /orders/{order_id}/payments | Simulate payment success or failure locally | Yes |
+| POST /orders/{order_id}/refunds | Simulate a full-order refund before the session starts | Yes |
+
+Lists use `limit` and `offset`, with a maximum page size of 100. Events, sessions, and orders default to 20 per page; inventory defaults to 100.
+Public inventory responses do not expose reservation holders, order ownership, or user profiles.
+A separate worker handles expiration cleanup; there is no public HTTP cleanup endpoint.
+
+## Requests and responses
+
+Example order body; use IDs from actual queries:
+
+```json
+{
+  "session_id": 13,
+  "inventory_ids": [19, 20],
+  "request_id": "9379db65-8ed5-4fbd-a0c8-d69fd7ef93c1"
+}
+```
+
+There is no `user_id`: identity comes from `Authorization: Bearer <access_token>`.
+Registration creates only CUSTOMER users and rejects extra fields such as a role or user ID.
+Orders, payments, and refunds require UUID idempotency keys. HTTP reservations use the normal ten-minute hold; the CLI's short-hold demo option is not exposed.
+Amount inputs and outputs are decimal strings, such as `"220.00"`, to avoid client floating-point errors. Refund amounts come from the original payment.
+
+Payments and refunds default to `outcome: "SUCCEEDED"`; set `"FAILED"` to record a simulated failure.
+HTTP 200 means the operation was processed. Inspect `payment.status` / `refund.status` and the order state to determine business success.
+A payment after expiration can return HTTP 200, `payment: null`, and EXPIRED when it commits inventory release. If the worker already cleaned up the order, payment returns 409.
+
+Errors use this structure without echoing the original request, passwords, or database connection details. The example retains the server's original Chinese message:
+
+```json
+{"error": {"code": "not_found", "message": "订单不存在"}}
+```
+
+| Status | Meaning |
+|---|---|
+| 401 | Not logged in, wrong password, invalid/expired/revoked token, or inactive user |
+| 404 | Resource not found; another user's order returns the same result |
+| 409 | Inventory, order state, payment amount, idempotency conflict, or duplicate email |
+| 422 | Invalid parameter type, format, range, or extra fields |
+| 429 | Temporary lockout after five consecutive login failures; Retry-After: 60 |
+| 503 | Database temporarily unavailable or migrations not ready |
+
+## Authentication internals
+
+Migration 005 adds `auth_credential` and `auth_session`, bringing the total to fourteen business/authentication tables plus the migration registry.
+Passwords are stored as Argon2id hashes through pwdlib, never as plaintext.
+Login generates a URL-safe token from 32 random bytes and returns it only in that login response. The database stores its SHA256 digest.
+Tokens last one hour. Every request checks expiry, revocation, and user status. Logout immediately revokes the current token while preserving sessions on other devices.
+Five consecutive incorrect passwords lock the account for one minute. The failure count commits before the error response; successful login resets it.
+
+Existing CLI users have profiles but no automatically generated passwords. Registration cannot overwrite or take over those emails; API demos should register new accounts.
+This stage does not implement email verification, password recovery, refresh tokens, administrator user management, or physical cleanup of expired sessions.
+The local teaching deployment uses loopback access. A future public deployment requires HTTPS, ingress rate limits, and appropriate operational configuration.
+
+## Code responsibilities and verification
+
+| File | Responsibility |
+|---|---|
+| ticketing/api.py | Routes, authentication dependencies, resource ownership, and mapping errors to HTTP |
+| ticketing/schemas.py | Strict input validation and explicit public response fields |
+| ticketing/auth.py | Registration, password checking, sessions, logout, and login failure counts |
+| ticketing/booking.py / payment.py | Existing transaction logic and concurrency protection |
+| migrations/005_api_auth.sql | New tables, foreign keys, indexes, and row-shape constraints |
+| tests/python/test_api.py | Real database and HTTP contract integration tests |
+| scripts/api_demo.py | Complete demo through an actual network port |
+
+The API uses synchronous routes so FastAPI runs synchronous Psycopg operations in its thread pool instead of blocking the event loop inside async routes.
+The database account receives the required INSERT/UPDATE permissions but still cannot create tables, delete transaction records, or change user roles.
+API startup does not run administrator migrations automatically. Run db-admin first; CLI commands remain available.
+
+```bash
+docker compose run --rm --build tests
+```
+
+For Conda development, run `python -m pip install -r requirements.txt` and configure host database connection variables as described in the [Conda guide](../development/conda.md).
+Then run `python -m uvicorn ticketing.api:app --host 127.0.0.1 --port 8001` to avoid conflicting with the container's mapped port 8000.
+The root path `/` now serves the lightweight frontend; see the [website guide](../web/06_web.md). Real payments, ticket scanning, and the warehouse are not included in this API stage.
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第五阶段：FastAPI 接口、登录与订单权限
 
 本阶段把既有 Python 交易服务提供为 HTTP 接口。FastAPI 接收并校验请求，然后调用原来的锁座、模拟支付和退款事务。

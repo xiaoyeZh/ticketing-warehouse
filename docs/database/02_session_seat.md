@@ -1,3 +1,143 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 2: Session Seat Inventory — session_seat
+
+> This chapter records stage 002. Migration 003 adds LOCKED status, reservation ownership, and deadlines; see [stage 3](03_booking_transactions.md) for the later implementation.
+
+Migration: `migrations/002_session_seat.sql`, applied once after 001.
+
+## One physical seat, independent inventory for each session
+
+Physical seat A1 can be used in two different sessions. Each session has its own price and inventory:
+
+| Session | Physical seat | Price | Current status |
+|---|---|---:|---|
+| Evening, 2026-10-30 | A1 | 100.00 | AVAILABLE |
+| Evening, 2026-10-30 | A2 | 120.00 | AVAILABLE |
+| Evening, 2026-10-31 | A1 | 100.00 | AVAILABLE |
+| Evening, 2026-10-31 | A2 | 120.00 | AVAILABLE |
+
+`seat` has two physical-position rows; `session_seat` has four inventory rows. Changing A1's price in the first session does not change its price in the second.
+
+## Fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `session_seat_id` | `BIGINT` | Automatically generated inventory primary key |
+| `session_id` | `BIGINT` | The session this inventory belongs to |
+| `seat_id` | `BIGINT` | The corresponding physical seat |
+| `venue_id` | `BIGINT` | Shared venue of the session and seat, checked through composite foreign keys |
+| `price` | `NUMERIC(12,2)` | Current price for this seat in this session; must be finite and nonnegative |
+| `status` | `VARCHAR(20)` | Only `AVAILABLE` is allowed at this stage |
+| `created_at` | `TIMESTAMPTZ` | Creation time |
+| `updated_at` | `TIMESTAMPTZ` | Modification time maintained by a trigger |
+
+## Three core rules
+
+### No duplicate seat within a session
+
+```sql
+UNIQUE (session_id, seat_id)
+```
+
+This prevents duplicate inventory records. It does not by itself implement concurrent seat reservations or prevent transactional overselling.
+
+### The seat must belong to the session's venue
+
+Referencing an existing session and an existing seat separately does not guarantee that they share a venue.
+This migration adds composite unique keys to both parent tables and uses two composite foreign keys:
+
+```sql
+FOREIGN KEY (session_id, venue_id)
+    REFERENCES activity_session (session_id, venue_id)
+
+FOREIGN KEY (seat_id, venue_id)
+    REFERENCES seat (seat_id, venue_id)
+```
+
+The same `venue_id` must match both the session and the seat, so a seat from another venue cannot be added to the session.
+The extra `venue_id` is retained to declare and enforce this relationship.
+
+### Reservations are introduced with orders
+
+This stage configures inventory only, and the database accepts only AVAILABLE status.
+After order tables are introduced, a new migration adds `locked_order_id`, `locked_until`, LOCKED/SOLD states, and consistency constraints.
+Reservation holds, payments, cancellations, and expiration release are not implemented in this stage.
+
+## First execution
+
+Migration 002 has already been applied to the local development database. For a new empty database, apply 001 first, then run the following once.
+From the repository root on macOS or Linux:
+
+```bash
+docker compose exec -T postgres psql -X -U ticketing_admin -d ticketing -v ON_ERROR_STOP=1 < migrations/002_session_seat.sql
+```
+
+On Windows, copy the file into the container and run it through psql:
+
+```bash
+docker compose cp migrations/002_session_seat.sql postgres:/tmp/002_session_seat.sql
+docker compose exec -T postgres psql -X -U ticketing_admin -d ticketing -v ON_ERROR_STOP=1 -f /tmp/002_session_seat.sql
+```
+
+Add new migrations for subsequent changes. Do not rerun 001 or 002 or delete existing tables to update the schema.
+
+## Repeatable demo data
+
+The sample script reuses the existing campus auditorium, A1/A2 seats, and organizer, and adds the campus concert, two sessions, and four inventory records as needed.
+The event remains DRAFT and the sessions remain SCHEDULED. Configuring inventory does not publish the event or open sales.
+Unique rules deduplicate emails, sessions, and inventory. Ambiguous venue or event names cause an error.
+Repeated execution neither duplicates business records nor overwrites existing prices or sales states; identity sequences may still advance.
+The sample uses fixed dates, 2026-10-30 and 2026-10-31. Check that sessions are still in the future before using them in a later booking demo.
+
+```bash
+docker compose exec -T postgres psql -X -U ticketing_admin -d ticketing -v ON_ERROR_STOP=1 < seeds/001_ticketing_demo.sql
+```
+
+The script is a reproducible example suitable for GitHub. Actual database files remain in the local data volume.
+
+## Viewing current inventory
+
+Run this inside psql:
+
+```sql
+SELECT
+    a.title,
+    s.session_id,
+    s.start_time AT TIME ZONE 'Asia/Shanghai' AS start_beijing,
+    v.name AS venue_name,
+    p.seat_code,
+    ss.price,
+    ss.status
+FROM session_seat ss
+JOIN activity_session s ON s.session_id = ss.session_id
+JOIN activity a ON a.activity_id = s.activity_id
+JOIN venue v ON v.venue_id = ss.venue_id
+JOIN seat p ON p.seat_id = ss.seat_id
+ORDER BY s.start_time, ss.session_id, p.row_label, p.seat_number;
+```
+
+This demo should return four rows. The joins trace each inventory row to its event, venue, session, and physical seat.
+
+## Verification
+
+```bash
+docker compose exec -T postgres psql -X -U ticketing_admin -d ticketing -v ON_ERROR_STOP=1 < tests/sql/002_session_seat.sql
+```
+
+The script prints six PASS results, covering independent prices across sessions, both venue relationships, duplicate inventory, negative prices, and the allowed status range.
+The test email `session-seat-check@example.test` must not be used by business records. Sample rows are rolled back at the end, preserving existing demo data.
+
+Technical reference: [PostgreSQL 17 composite foreign keys and unique constraints](https://www.postgresql.org/docs/17/ddl-constraints.html).
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第二阶段：场次座位库存 session_seat
 
 > 本章记录 002 阶段；003 已加入 LOCKED、锁座订单与截止时间，最新实现见 [第三阶段](03_booking_transactions.md)。

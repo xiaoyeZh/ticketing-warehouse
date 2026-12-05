@@ -221,7 +221,7 @@ The `POSTGRES_*` initialization account and database settings take effect only w
 
 ## Project guides
 
-The linked guides are currently in Chinese.
+Each guide starts with an English version, followed by the original Chinese text.
 
 - [Five core tables](docs/database/01_core_tables.md)
 - [Session inventory and composite foreign keys](docs/database/02_session_seat.md)

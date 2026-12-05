@@ -1,3 +1,149 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 4: Simulated Payments, Electronic Tickets, and Full Refunds
+
+Migration: `migrations/004_payment_refund.sql`. Entry points: `ticketing/payment.py` and `python -m ticketing`.
+
+## Capabilities at this stage
+
+Pending orders can simulate successful or failed payment. On success, each order item produces one electronic ticket and its inventory becomes sold.
+Full-order refunds are allowed before the session starts. Successful refunds invalidate the tickets and make the seats available for another buyer.
+A failed payment or refund records an attempt without changing the order, tickets, or inventory.
+
+This is a synchronous local simulation without real money, a payment provider, HTTP callbacks, QR codes, or ticket scanning.
+`--outcome` is for teaching demonstrations only, not proof of payment for a real payment system.
+The CLI `--user` argument supplies the regular user's identity; authentication follows in the API stage.
+
+## How the three state groups work together
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: Reserve seats
+    PENDING --> CANCELLED: User cancellation
+    PENDING --> EXPIRED: Cleanup or payment after expiration
+    PENDING --> PAID: Successful simulated payment and ticket issuance
+    PAID --> REFUNDED: Successful full refund before session start
+```
+
+| Completed operation | Order | Inventory | Electronic tickets |
+|---|---|---|---|
+| Reservation | PENDING | LOCKED, with order and deadline recorded | None |
+| Failed payment | PENDING | Still LOCKED; original deadline is not extended | None |
+| Successful payment | PAID | SOLD, with the sold order recorded and hold fields cleared | One VALID ticket per item |
+| Failed refund | PAID | Still SOLD | Still VALID |
+| Successful refund | REFUNDED | AVAILABLE; sold-order ownership cleared | REFUNDED; history retained |
+| Cancellation or expiration | CANCELLED / EXPIRED | AVAILABLE | None |
+
+A paid order cannot release its seats through `cancel`; use `refund`.
+Payment eligibility uses the database clock after the order and inventory locks are acquired. Once payment qualifies and holds those locks, cleanup skips the order.
+If its deadline passes while payment waits for a row lock, the operation commits expiration release and returns `payment: null` with an EXPIRED order, without creating payment records or tickets.
+If cleanup has already completed, a new payment request receives a business error.
+
+## Why three new tables are needed
+
+| Table | Records | Main constraints |
+|---|---|---|
+| payment_attempt | Payment ID, order, request UUID, amount, outcome, and time | Unique request ID per order; at most one successful payment per order |
+| ticket | Ticket number, order item, inventory, status, issuance and invalidation times | One ticket per item; at most one valid ticket per inventory record |
+| refund_attempt | Refund ID, original payment, amount, reason, request UUID, and outcome | Unique request ID per order; at most one successful refund per order |
+
+At this stage there are twelve business tables plus the `schema_migration` tracking table.
+Composite foreign keys bind each refund to the original payment's ID, order, and amount, enforcing a full refund of that payment.
+The application database account can only read and insert payment/refund attempts; it cannot update or delete them.
+Composite foreign keys bind tickets to their original order item and inventory. Ticket numbers and ownership remain after a refund.
+A partial unique index on valid tickets allows a seat to receive a new ticket after its old ticket is refunded, while preventing two valid tickets for the same inventory.
+
+## Amounts and idempotency
+
+`booking_item.unit_price` and `booking_order.total_amount` already hold price snapshots from reservation time.
+Payment must exactly match the order total. Amount calculations use `Decimal` and database `NUMERIC`, never floating point.
+The refund amount comes from the original successful payment; callers cannot supply their own refund amount. Zero-amount orders are supported.
+
+Generate a UUID for each new operation and keep it for every retry:
+
+```bash
+python -c 'import uuid; print(uuid.uuid4())'
+```
+
+For the same order and payment UUID, matching amount and simulated outcome return the original payment; different values cause a conflict.
+For the same order and refund UUID, matching reason and simulated outcome return the original refund; different values cause a conflict.
+Payment and refund request IDs are independent. A new attempt after failure needs a new UUID.
+After success, even a new UUID cannot pay or refund the order again; it produces a business error.
+If omitted, a UUID is generated automatically and returned as `request_id` in the payment/refund record. Reuse that value on retries.
+
+Replaying the original successful payment after a refund returns that payment and the current REFUNDED order without issuing tickets again.
+An old refund request similarly returns its original record and cannot release inventory held or sold by a later order.
+
+## Transaction and concurrency correctness
+
+Each operation first locks the order with `SELECT ... FOR UPDATE`, then inventory in ascending primary-key order, and finally tickets.
+Payment, refund, cancellation, and expiration cleanup share this locking order.
+The order row lock serializes operations on the same order without relying on locks inside a Python process.
+Expiration cleanup still uses `SKIP LOCKED` to skip orders being processed elsewhere.
+
+Payment attempts, ticket issuance, sold inventory, PAID order status, and status history commit in one database transaction.
+Refund attempts, ticket invalidation, inventory release, REFUNDED order status, and history also commit together.
+Any failure rolls back the entire operation. Database uniqueness constraints provide a final safeguard against duplicate successful payments, refunds, and ticket issuance.
+The service also checks current inventory ownership, complete ticket counts/states, and that the session has not started.
+
+A single short transaction works here because the payment result is generated entirely by the local simulator.
+A future integration with a real provider needs separate payment records, verified callbacks, deduplication, and reconciliation. External network calls must not simply be inserted into this transaction.
+
+## Upgrade and demo
+
+Run from the repository root, keeping the existing `.env` and Docker data volumes:
+
+```bash
+docker compose stop reservation-worker
+docker compose run --rm --build db-admin
+docker compose run --rm db-admin demo
+docker compose --profile workers up -d --build reservation-worker
+docker compose run --rm app catalog
+```
+
+Migration 004 adds fields, constraints, and tables without rebuilding existing tables; migration files 001–003 remain unchanged.
+`init` also grants the application account the required new permissions. Do not upgrade using `down -v`, which deletes the database volume.
+
+Replace the placeholders below with actual output values. First choose available inventory in the same future session:
+
+```bash
+docker compose run --rm app reserve --user USER_ID --session SESSION_ID --seats INVENTORY_ID_A INVENTORY_ID_B
+docker compose run --rm app pay --user USER_ID --order ORDER_ID --amount ORDER_TOTAL --request-id PAYMENT_UUID
+docker compose run --rm app order --user USER_ID --order ORDER_ID
+docker compose run --rm app refund --user USER_ID --order ORDER_ID --reason "Plans changed" --request-id REFUND_UUID
+docker compose run --rm app order --user USER_ID --order ORDER_ID
+```
+
+`order` returns item prices, status history, all payment attempts, tickets, and all refund attempts.
+Repeat `pay` or `refund` with exactly the same arguments to observe the idempotent response.
+To simulate failure, add `--outcome FAILED`; use a new request UUID for a later successful attempt.
+The CLI returns exit code 0 when a simulated failure has been recorded successfully. Inspect `payment.status` or `refund.status` for the business outcome.
+Invalid parameters, permissions, or business states return exit code 1.
+
+After a successful refund, another user can purchase the same inventory. Query the original order to confirm its old tickets remain REFUNDED.
+The CLI displays ticket records only; scanning and check-in are outside this stage.
+
+## Verification
+
+```bash
+docker compose run --rm --build tests
+```
+
+Integration tests create separate `ticketing_test_*` databases and cover both a fresh schema and an upgrade from migration 003 with existing orders.
+Coverage includes successful/failed payments, amount validation, user ownership, idempotency, ticket issuance, failed/successful refunds, session-start restrictions, resale, fault rollback, and database permissions.
+Concurrency tests use two real database connections and observe Lock waits and blocker IDs in `pg_stat_activity`.
+Only temporary test databases are removed afterward; historical development orders remain.
+
+See the [stage 4 verification record](../verification/stage4.md).
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第四阶段：模拟支付、电子票与全额退款
 
 对应迁移：`migrations/004_payment_refund.sql`。运行入口：`ticketing/payment.py`、`python -m ticketing`。

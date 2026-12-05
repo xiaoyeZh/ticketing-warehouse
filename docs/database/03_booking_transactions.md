@@ -1,3 +1,214 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 3: Orders, Reservations, Cancellations, and Expiration
+
+This stage implements a runnable transaction flow for orders awaiting payment. Payments, sold inventory, electronic tickets, and refunds follow in the next stage.
+The entry point is a Python CLI in Docker. FastAPI later calls the same `BookingService` directly.
+
+## Additions in this stage
+
+| File or directory | Purpose |
+|---|---|
+| `migrations/003_booking_orders.sql` | Three transaction tables, inventory reservation fields, and relationship constraints |
+| `ticketing/booking.py` | Transactions for reservations, cancellation, queries, and expiration cleanup |
+| `ticketing/bootstrap.py` | Migration tracking, a restricted application account, and repeatable demo data |
+| `ticketing/__main__.py` | CLI entry point and background cleanup loop |
+| `tests/python/test_booking.py` | Real database integration and concurrency tests in isolated databases |
+| `Dockerfile`, `requirements.txt` | Pinned Python runtime and dependencies |
+
+At this stage there are nine business tables and the migration-tracking table `schema_migration`.
+
+## Table relationships
+
+```mermaid
+erDiagram
+    APP_USER ||--o{ BOOKING_ORDER : creates
+    ACTIVITY_SESSION ||--o{ BOOKING_ORDER : has
+    BOOKING_ORDER ||--|{ BOOKING_ITEM : contains
+    SESSION_SEAT ||--o{ BOOKING_ITEM : historical_reservations
+    BOOKING_ORDER ||--o{ ORDER_STATUS_HISTORY : state_changes
+    BOOKING_ORDER |o--o{ SESSION_SEAT : current_holds
+```
+
+### booking_order
+
+| Field | Meaning |
+|---|---|
+| `order_id` | Automatically generated internal ID |
+| `order_no` | Unique order number shown externally |
+| `user_id` | Buyer |
+| `session_id` | The single session covered by this order |
+| `request_id` | User-scoped idempotency UUID |
+| `total_amount` | Sum of item prices, stored as NUMERIC(14,2) |
+| `status` | PENDING / CANCELLED / EXPIRED |
+| `expires_at` | Payment deadline |
+| `created_at` / `updated_at` | Creation and modification times |
+
+`UNIQUE(user_id, request_id)` identifies a network retry as the same request.
+The same request may reorder the seat list but cannot change the session or set of seats.
+If the original order is cancelled or expired, the same `request_id` still returns that order. A new purchase needs a new `request_id`.
+
+### booking_item
+
+Each row represents one session seat in an order. Main fields: `item_id`, `order_id`, `session_id`, `session_seat_id`, `unit_price`, and `created_at`.
+Two composite foreign keys ensure that the order, item, and inventory belong to the same session.
+`unit_price` is the price snapshot taken at reservation time; later changes to the inventory price do not change the order.
+An order cannot contain the same inventory twice. After cancellation, that inventory may appear in a different order's historical items.
+
+### order_status_history
+
+Records `order_id`, `from_status`, `to_status`, `reason`, `actor_user_id`, and `changed_at`.
+Creation records a transition from a null state to PENDING. Terminal transitions go from PENDING to CANCELLED or EXPIRED.
+Each transition is recorded once; repeated cancellation or cleanup does not duplicate history.
+
+### New session_seat fields
+
+- `locked_order_id`: the order currently holding the inventory.
+- `locked_until`: the hold deadline, synchronized with the order deadline calculated by the service.
+- `status` now permits AVAILABLE and LOCKED.
+
+Table CHECK constraints require both hold fields to be null for AVAILABLE and non-null for LOCKED.
+A composite foreign key requires the holding order and inventory to share a session, preventing cross-session holds.
+
+The database enforces primary/foreign keys, uniqueness, amount ranges, and hold-field shapes. Service transactions enforce the order/item total, complete state transitions, and synchronized deadlines.
+Call `BookingService` for transaction workflows instead of bypassing them with isolated UPDATE statements.
+
+## Reservation transaction sequence
+
+```text
+Check user and sales conditions
+    ↓
+Claim idempotency key and create a pending order
+    ↓
+Sort by inventory ID and SELECT ... FOR UPDATE
+    ↓
+Verify all inventory exists, matches the session, is available, and has enabled physical seats
+    ↓
+Read the database clock again and calculate the deadline and amount
+    ↓
+Write price-snapshot items, inventory holds, and initial history
+    ↓
+COMMIT; database row locks are released, inventory remains LOCKED
+```
+
+In Python, leaving `with conn.transaction():` commits the transaction; an exception rolls it back.
+Even failures after item insertion or inventory updates cannot leave a partial order or partial holds.
+Each order accepts 1–50 distinct inventory IDs. Holds default to 600 seconds and cannot extend beyond the session start.
+
+## Two different kinds of locks
+
+| Mechanism | Lifetime | Purpose |
+|---|---|---|
+| PostgreSQL row lock | While the reservation transaction executes | Prevent concurrent requests from interleaving checks and updates |
+| Inventory LOCKED state | From commit until the payment waiting period ends | Persistently identify which pending order holds the seat |
+
+The buyer's ten-minute waiting period does not require an open database transaction or connection.
+Multi-seat requests acquire inventory locks in primary-key order. Cancellation and release consistently lock the order before its inventory.
+Connections have a five-second lock timeout and a thirty-second statement timeout. Timeout failures roll back; callers can retry using the original `request_id`.
+
+## Cancellation, cleanup, and retries
+
+Cancellation first locks the order and checks its buyer. An unexpired pending order becomes CANCELLED; an expired one becomes EXPIRED.
+Terminal orders return their current result without touching inventory again.
+Release updates only rows whose `locked_order_id` still points to this order, clears the hold fields, and appends one terminal-state history entry.
+
+Cleanup scans expired PENDING orders and uses `FOR UPDATE SKIP LOCKED` to skip orders being handled elsewhere.
+Unexpired orders are unaffected. Cleanup or cancellation of the holding order releases expired inventory; creating a reservation does not silently reassign another order's hold.
+If item counts and actually held inventory disagree, the operation rolls back with an error rather than releasing the wrong seats.
+
+## Deployment and migrations
+
+Keep the existing database password when updating `.env`; add `TICKETING_APP_PASSWORD` as shown in `.env.example`.
+This setting has already been generated for the local installation. Do not overwrite `.env` with a fresh copy.
+
+```bash
+docker compose up -d --wait --wait-timeout 120 postgres
+docker compose run --rm --build db-admin
+docker compose run --rm db-admin demo
+docker compose run --rm app catalog
+```
+
+`db-admin` uses the initialization administrator for migrations and demo data only.
+`app` and `reservation-worker` use `ticketing_app`, with query access, transaction-table inserts, order/inventory updates, and sequence usage. They cannot create tables or delete transaction records.
+There is no login API in this stage. The CLI `user` argument represents the local demo caller; a future API must obtain that identity from authentication context.
+
+### Migration tracking
+
+An empty database applies 001 → 002 → 003 and records each file's SHA-256.
+An existing local database first validates the known fields, triggers, and main constraints of 001/002, registers them, and applies 003. Existing tables are not rebuilt and historical sessions are not moved.
+This is a compatibility path for this project's early manual migrations, not an automatic repair tool for arbitrary unknown databases.
+Repeated initialization skips matching versions. Modifying a registered file causes an error; schema changes need a new migration.
+Each migration and its tracking record commit together. A database advisory lock serializes migration execution.
+
+## Demo workflow
+
+First inspect the `user_id`, `session_id`, and `session_seat_id` values returned by `catalog`.
+New demos use two regular users, a separate published event, and future sessions open for sale, while preserving the historical October 30/31 sessions.
+Repeated `demo` runs reuse future sessions without resetting orders, inventory state, or prices. If none remain in the future, two sessions are created for the following seven-day period.
+You can also specify a start time explicitly: `docker compose run --rm db-admin demo --start 2026-12-01T19:00:00+08:00`.
+
+Replace these placeholders with the actual IDs shown by `catalog`:
+
+```bash
+docker compose run --rm app reserve --user USER_ID --session SESSION_ID --seats INVENTORY_ID_A INVENTORY_ID_B
+docker compose run --rm app order --user USER_ID --order ORDER_ID
+docker compose run --rm app cancel --user USER_ID --order ORDER_ID
+```
+
+`--seats` accepts `session_seat_id`, not the physical `seat_id`.
+To test retries, use the same `--request-id` UUID on the initial and subsequent `reserve` calls.
+
+For a quick expiration demo, use `reserve ... --hold-seconds 2`, then run cleanup once or start the background worker:
+
+```bash
+docker compose run --rm app expire
+docker compose --profile workers up -d --build reservation-worker
+docker compose logs --tail=20 reservation-worker
+docker compose stop reservation-worker
+```
+
+The worker processes a cleanup batch every five seconds, and multiple cleanup instances can run concurrently. A failed batch rolls back, records the error type, and is retried on a later loop iteration.
+
+## Tests and evidence
+
+```bash
+docker compose run --rm --build tests
+```
+
+The test service uses the administrator to create a randomly named `ticketing_test_*` database, applies migrations, and invokes real transactions through the restricted application account. It removes only that test database afterward.
+The business database and existing records are not cleared. Coverage includes:
+
+- Two-seat orders, price snapshots, idempotent retries, and conflicting requests.
+- Complete rollback when some inventory is unavailable or a failure is injected at transaction end.
+- Seat contention between two independent connections and concurrent retries with the same `request_id`.
+- Retried cancellation cannot release a newer order's inventory; other users cannot read or cancel an order.
+- Expired and unexpired orders, cancellation/cleanup races, and new reservations after release.
+- Sales/account conditions, cross-session relationships, and orphaned-hold constraints.
+- CLI entry points, one worker iteration, restricted permissions, repeated migrations, legacy schema adoption, and repeatable demo data.
+
+Concurrency tests make the first transaction hold an inventory lock before starting a second independent connection.
+They wait until `pg_stat_activity` and `pg_blocking_pids()` show the second connection in a Lock wait, then commit the first transaction. This verifies overlapping work rather than sequential requests.
+For seat contention, one order succeeds and one gets a business failure. Concurrent identical requests return the same order.
+Actual results and logs are in `docs/verification/`.
+
+## Stage boundaries
+
+This stage implements PENDING, CANCELLED, and EXPIRED. Payments, SOLD inventory, electronic tickets, refunds, and the HTTP API are not implemented yet.
+The next stage adds payment transactions using the same price snapshots, order locks, and idempotency approach.
+
+## Technical references
+
+- [PostgreSQL 17 row locks and consistent locking order](https://www.postgresql.org/docs/17/explicit-locking.html)
+- [Psycopg transaction contexts](https://www.psycopg.org/psycopg3/docs/basic/transactions.html)
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第三阶段：订单、锁座、取消与超时释放
 
 本阶段形成可以运行的待支付交易流程；支付、售出、电子票和退款留在下一阶段。

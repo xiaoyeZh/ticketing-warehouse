@@ -1,3 +1,31 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Stage 3 Verification Record
+
+Verification date: 2026-11-02. Platform: macOS / Apple Silicon, Docker Compose, PostgreSQL 17.11, Python 3.12.16, and Psycopg 3.2.13.
+
+- All 19 Python database integration tests and 14 existing SQL scenarios passed.
+- Two independent database connections actually overlapped. Lock / transactionid waits and blocker IDs were observed; see the logs for details.
+- Only one order succeeded in same-seat contention; concurrent identical request_id values returned the same order.
+- All temporary test databases were removed. Business-database record counts were unchanged before and after testing.
+- Dates for historical sessions 5 and 6 were preserved; no historical session was moved.
+- Actual business-database demo: order 1 held two seats and was cancelled; order 2 was automatically changed to EXPIRED by the worker running every five seconds.
+- Inventory returned to AVAILABLE after the demo, while orders and status history remained.
+- reservation-worker was left running; stop it with `docker compose stop reservation-worker`.
+- No Git commit or push was made during this verification round.
+
+Log: [stage3-tests.txt](stage3-tests.txt). Actual order, history, and inventory snapshots: [stage3-demo.json](stage3-demo.json).
+
+Reproduce the tests with `docker compose run --rm --build tests`.
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # 第三阶段验证记录
 
 验证日期：2026-11-02。平台：macOS / Apple Silicon，Docker Compose，PostgreSQL 17.11，Python 3.12.16，Psycopg 3.2.13。

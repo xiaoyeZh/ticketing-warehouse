@@ -1,3 +1,85 @@
+[English](#english) | [简体中文](#chinese)
+
+<a id="english"></a>
+
+# Local Development with Anaconda
+
+Environment name: `ticketing-warehouse`. Local installation: `/opt/anaconda3/envs/ticketing-warehouse`.
+Python 3.12.16 matches the Docker Python version; project dependencies come from requirements.txt.
+Conda manages the host Python environment, while Docker continues providing PostgreSQL and reproducible runtime deployments.
+
+## Activation and checks
+
+Open a new VS Code terminal and enter the repository root:
+
+```bash
+conda activate ticketing-warehouse
+python --version
+which python
+python -m pip check
+python -m ticketing --help
+```
+
+After activation, the prompt usually shows `(ticketing-warehouse)`.
+The local interpreter should be `/opt/anaconda3/envs/ticketing-warehouse/bin/python`.
+Leave the environment with `conda deactivate`.
+
+## VS Code
+
+This interpreter has already been selected through the Python environment picker on the local machine.
+On another machine, press Cmd+Shift+P, or Ctrl+Shift+P on Windows/Linux, and run Python: Select Interpreter.
+Choose ticketing-warehouse or enter the Python path for that environment on the current machine.
+Open a new terminal after selecting the interpreter so activation takes effect; existing terminals can run `conda activate` manually.
+
+## Reproducing the environment on another machine
+
+Install Anaconda or Miniconda first, then run from the repository root:
+
+```bash
+conda env create --file environment.yml
+conda activate ticketing-warehouse
+```
+
+An existing environment does not need to be recreated. After dependency files change, run:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+environment.yml contains neither an absolute local installation prefix nor database passwords and can be committed to GitHub.
+Installation and runtime have been verified on macOS ARM64; other platforms need their own validation.
+
+## Database connection differences
+
+Default project connection settings target Docker's container network. To run database commands directly from host Conda, set:
+
+| Environment variable | Host development value |
+|---|---|
+| PGHOST | 127.0.0.1 |
+| PGPORT | POSTGRES_PORT from .env; defaults to 15432 |
+| PGDATABASE | POSTGRES_DB from .env; defaults to ticketing |
+| PGUSER | ticketing_app |
+| PGPASSWORD | TICKETING_APP_PASSWORD from .env |
+
+Set these variables in the host terminal before running `python -m ticketing catalog`.
+Keep database passwords in the local .env or current process environment, never in environment.yml.
+An actual query from Conda to the Docker database has been verified using the restricted application account.
+
+For Docker commands, Compose supplies connection settings automatically:
+
+```bash
+docker compose run --rm app catalog
+docker compose run --rm tests
+```
+
+Running integration tests in tests/python directly on the host also requires separate test-administrator credentials. Prefer the tests service above for routine checks; its isolated test-database workflow is already configured.
+
+---
+
+<a id="chinese"></a>
+
+[English](#english) | 简体中文
+
 # Anaconda 本地开发环境
 
 环境名称：`ticketing-warehouse`。本机位置：`/opt/anaconda3/envs/ticketing-warehouse`。
