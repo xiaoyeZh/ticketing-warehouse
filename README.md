@@ -1,5 +1,7 @@
 # Ticketing Warehouse
 
+简体中文 | [English](README.en.md)
+
 活动票务交易与运营离线数仓项目。以数据库课程项目为起点，逐步扩展为数据开发与数据仓库作品。
 
 ## 当前进度
